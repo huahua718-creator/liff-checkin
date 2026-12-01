@@ -54,6 +54,10 @@
   * `Col F (Index 5)`：`啟用狀態` (String, 嚴格比對 `"啟用"` 或 `"停用"`)
   * `Col G (Index 6)`：`應到對象` (String, `"全體"` / `"全體教師"` / 空值代表全員；或填寫處室/標籤/姓名，逗號分隔)
   * `Col H (Index 7)`：`會議管理員` (String, 教師姓名，多人以逗號或空白分隔；擁有該場次管理看板權限與 LINE QR 索取權限)
+  * `Col I (Index 8)`：`簽到模式` (String, `"純QR"` / `"GPS自動"` / `"QR+GPS雙重"`，留空預設 `"純QR"`)
+  * `Col J (Index 9)`：`會場緯度` (Number, Latitude，例如 `25.033964`)
+  * `Col K (Index 10)`：`會場經度` (Number, Longitude，例如 `121.564468`)
+  * `Col L (Index 11)`：`允許半徑(公尺)` (Number, 正整數，留空預設 `100`；Haversine 球面距離比對)
 
 ### 3. `簽到紀錄`
 * **第 1 列為標題列，由系統 `appendRow` 寫入**。
@@ -63,10 +67,10 @@
   * `Col C (2)`: 教師姓名
   * `Col D (3)`: LINE User ID (手動代簽時為 `"-"`)
   * `Col E (4)`: 簽到狀態 (`"成功"` 或 `"管理員代簽"` 才會計入已簽到)
-  * `Col F (5)`: 驗證訊息
-  * `Col G (6)`: 備註1 (`"-"`)
-  * `Col H (7)`: 備註2 (`"-"`)
-  * `Col I (8)`: 簽到方式 (`"掃描簽到"` 或 `"代簽 (管理員姓名)"`)
+  * `Col F (5)`: 驗證訊息 (`"QR碼驗證通過"` / `"GPS定位驗證通過"` / `"LINE位置驗證通過"` / `"QR+GPS雙重驗證通過"`)
+  * `Col G (6)`: 距離紀錄 (`"距離 XXm"` 或 `"-"`)
+  * `Col H (7)`: GPS座標 (`"lat,lng"` 或 `"-"`)
+  * `Col I (8)`: 簽到方式 (`"掃描簽到"` / `"掃描簽到(含GPS)"` / `"GPS自動簽到"` / `"LINE位置簽到"` / `"代簽 (管理員姓名)"`)
 * **效能特性**：`getInitialData` 與 `processQrCheckIn` 僅讀取 `A:E` 欄並由最後一列倒序掃描（超過 150/100 筆非當日資料即提前 `break`）。
 
 ### 4. `管理員名單`
@@ -107,11 +111,12 @@
 * **請求方式**：`POST`
 * **Header**：`Content-Type: text/plain`（**極重要**：GAS Web App 不支援自訂 CORS preflight `OPTIONS`，必須使用 `text/plain` 避免瀏覽器阻擋請求！）
 * **Body (JSON string)**：
-  * 若含 `events` 陣列 -> 判定為 LINE Bot Webhook 事件 (`handleLineWebhook`)。
+  * 若含 `events` 陣列 -> 判定為 LINE Bot Webhook 事件 (`handleLineWebhook`，支援文字指令選單與 `location` 位置訊息自動簽到)。
   * 若含 `action` 欄位 -> 路由至對應 API：
-    * `getInitialData`: `{ myLineUserId }` -> 回傳 `{ isBound, userName, userTitle, isAdmin, isSysAdmin, activeMeetings, activeMeeting }`
+    * `getInitialData`: `{ myLineUserId }` -> 回傳 `{ isBound, userName, userTitle, isAdmin, isSysAdmin, activeMeetings, activeMeeting }`（`activeMeetings` 內含 `checkInMode, hasGps, radius`）
     * `bindUser`: `{ myLineUserId, name, idCode }` -> 寫入綁定並呼叫 `clearTeacherCache()`
-    * `processQrCheckIn`: `{ myLineUserId, scannedCode }` -> 比對開啟中會議 `passcode` 並防重複簽到
+    * `processQrCheckIn`: `{ myLineUserId, scannedCode, lat?, lng? }` -> 比對開啟中會議 `passcode`，若為 `QR+GPS雙重` 則強制驗證會場 GPS 距離
+    * `processGpsAutoCheckIn`: `{ myLineUserId, lat, lng, accuracy? }` -> 自動比對所有未簽到的 `GPS自動` 會議並寫入簽到紀錄
     * `getAdminDashboardData`: `{ targetMeetingName, myLineUserId }` -> 回傳應到/實到/未到列表與可管理會議選單
     * `adminManualCheckIn`: `{ name, myLineUserId, targetMeetingName }` -> 管理員代簽
     * `sendReminders`: `{ targetIds, meetingName }` -> 呼叫 LINE Push API 發送催簽訊息
