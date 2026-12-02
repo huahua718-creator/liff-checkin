@@ -119,8 +119,9 @@
   <label>簽到模式：</label>
   <select id="mCheckInMode" onchange="toggleGpsFieldsVisibility()">
     <option value="純QR">📷 純 QR Code / 驗證碼</option>
-    <option value="GPS自動">🛰️ GPS 自動簽到 (開頁免掃碼，支援 QR 備援)</option>
-    <option value="QR+GPS雙重">🔒 QR Code + GPS 雙重驗證 (防代簽)</option>
+    <option value="GPS自動">🛰️ 純 GPS 自動簽到 (僅限 GPS 定位)</option>
+    <option value="GPS+QR備援">🔄 GPS自動 + QR備援 (兩者完成一個即可)</option>
+    <option value="QR+GPS雙重">🔒 QR Code + GPS 雙重驗證 (兩者皆須通過)</option>
   </select>
 
   <div id="gpsConfigSection" style="display:none; background:#f8f4ff; border:1px solid #d6bcfa; padding:12px; border-radius:8px; margin-bottom:12px;">
@@ -352,13 +353,14 @@
     }
 
     const gpsRetryBtn = document.getElementById('gpsRetryBtn');
-    const hasPendingGpsAuto = !isFromCache && meetings.some(m => !m.isSigned && m.checkInMode === "GPS自動" && m.hasGps);
+    const hasPendingGpsAuto = !isFromCache && meetings.some(m => !m.isSigned && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.hasGps);
     if (gpsRetryBtn) {
       gpsRetryBtn.style.display = hasPendingGpsAuto ? 'block' : 'none';
     }
 
-    scanBtn.disabled = false;
-    manualToggleBtn.disabled = false;
+    const hasPendingQrCapable = isFromCache || meetings.some(m => !m.isSigned && m.checkInMode !== "GPS自動");
+    scanBtn.disabled = !hasPendingQrCapable;
+    manualToggleBtn.disabled = !hasPendingQrCapable;
     let html = '';
 
     meetings.forEach(m => {
@@ -375,8 +377,11 @@
         let badgeText = "📍 開放簽到中";
         let guideText = "👉 請點擊下方按鈕，掃描現場條碼或輸入驗證碼完成簽到。";
         if (mode === "GPS自動") {
-          badgeText = "🛰️ GPS 自動簽到開放中";
-          guideText = `👉 系統將自動定位簽到（半徑 ${m.radius || 100}m 內），亦可點擊下方按鈕掃碼備援。`;
+          badgeText = "🛰️ 純 GPS 自動簽到中";
+          guideText = `👉 系統將自動定位簽到（半徑 ${m.radius || 100}m 內），若未自動完成可點擊上方 GPS 按鈕重試。`;
+        } else if (mode === "GPS+QR備援") {
+          badgeText = "🔄 GPS自動 + QR備援中";
+          guideText = `👉 半徑 ${m.radius || 100}m 內將自動 GPS 簽到；若定位受阻亦可掃描 QR Code 或輸入驗證碼（二擇一即可）。`;
         } else if (mode === "QR+GPS雙重") {
           badgeText = "🔒 開放簽到中（QR + GPS 雙重驗證）";
           guideText = `👉 須位於會場 ${m.radius || 100}m 內，並掃描現場 QR Code 或輸入驗證碼。`;
@@ -473,7 +478,7 @@
 
         if (res.isBound) {
           currentActiveMeetings = res.activeMeetings || (res.activeMeeting ? [res.activeMeeting] : []);
-          const needAutoGps = currentActiveMeetings.some(m => !m.isSigned && m.checkInMode === "GPS自動" && m.hasGps);
+          const needAutoGps = currentActiveMeetings.some(m => !m.isSigned && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.hasGps);
           if (needAutoGps && !gpsAutoAttempted) {
             gpsAutoAttempted = true;
             attemptGpsAutoCheckIn(false);

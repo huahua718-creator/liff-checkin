@@ -74,7 +74,7 @@ function getCachedMeetings() {
     const row = data[i];
     if (!row[0] && row[0] !== 0) continue;
     const rawMode = row[8] ? row[8].toString().trim() : "純QR";
-    const checkInMode = ["純QR", "GPS自動", "QR+GPS雙重"].includes(rawMode) ? rawMode : "純QR";
+    const checkInMode = ["純QR", "GPS自動", "GPS+QR備援", "QR+GPS雙重"].includes(rawMode) ? rawMode : "純QR";
     const lat = (row[9] !== "" && row[9] !== undefined && row[9] !== null && !isNaN(Number(row[9]))) ? Number(row[9]) : null;
     const lng = (row[10] !== "" && row[10] !== undefined && row[10] !== null && !isNaN(Number(row[10]))) ? Number(row[10]) : null;
     const radius = (row[11] !== "" && row[11] !== undefined && row[11] !== null && !isNaN(Number(row[11])) && Number(row[11]) > 0) ? Number(row[11]) : 100;
@@ -453,10 +453,17 @@ function processQrCheckIn(myLineUserId, scannedCode, lat, lng) {
     return { success: false, message: `您剛才已完成【${targetMeeting.name}】的簽到，請勿重複簽到！` };
   }
 
+  if (targetMeeting.checkInMode === "GPS自動") {
+    return {
+      success: false,
+      message: `⚠️ 【${targetMeeting.name}】為純「GPS自動」簽到場次，請點擊【立即使用 GPS 自動簽到】或於 LINE 傳送位置簽到！`
+    };
+  }
+
   let distNote = "-";
   let coordNote = "-";
-  let methodNote = "掃描簽到";
-  let verifyMsg = "QR碼驗證通過";
+  let methodNote = targetMeeting.checkInMode === "GPS+QR備援" ? "掃描簽到(QR備援)" : "掃描簽到";
+  let verifyMsg = targetMeeting.checkInMode === "GPS+QR備援" ? "QR碼備援驗證通過" : "QR碼驗證通過";
 
   // 若該場會議啟用「QR+GPS雙重」驗證
   if (targetMeeting.checkInMode === "QR+GPS雙重") {
@@ -519,7 +526,7 @@ function processGpsAutoCheckIn(myLineUserId, lat, lng, accuracy) {
   const activeMeetings = getActiveMeetingsForUser(teacherInfo.name, teacherInfo.group);
   const signedSet = getTodaySignedSetForUser(myLineUserId);
   const gpsCandidates = activeMeetings.filter(m =>
-    !signedSet.has(m.name) && m.checkInMode === "GPS自動" && m.lat !== null && m.lng !== null
+    !signedSet.has(m.name) && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.lat !== null && m.lng !== null
   );
 
   if (gpsCandidates.length === 0) {
@@ -540,9 +547,9 @@ function processGpsAutoCheckIn(myLineUserId, lat, lng, accuracy) {
           "成功", "GPS定位驗證通過", `距離 ${dist}m`, `${numLat.toFixed(6)},${numLng.toFixed(6)}`, "GPS自動簽到"
         ]);
       }
-      checkedIn.push({ name: m.name, distance: dist });
+      checkedIn.push({ name: m.name, distance: dist, mode: m.checkInMode });
     } else {
-      outOfRange.push({ name: m.name, distance: dist, radius: m.radius });
+      outOfRange.push({ name: m.name, distance: dist, radius: m.radius, mode: m.checkInMode });
     }
   });
 
@@ -558,11 +565,12 @@ function processGpsAutoCheckIn(myLineUserId, lat, lng, accuracy) {
 
   const nearest = outOfRange[0];
   const accMsg = (accuracy && !isNaN(Number(accuracy))) ? `（手機定位誤差 ±${Math.round(Number(accuracy))}m）` : "";
+  const hint = nearest.mode === "GPS+QR備援" ? "請靠近會場或改用下方 QR Code / 驗證碼備援簽到。" : "請靠近會場後點擊重試（本場僅限 GPS 簽到）。";
   return {
     success: false,
     checkedIn: [],
     outOfRange: outOfRange,
-    message: `您目前距離【${nearest.name}】約 ${nearest.distance} 公尺（允許範圍 ${nearest.radius} 公尺內）${accMsg}，請靠近會場或改用 QR Code 簽到。`
+    message: `您目前距離【${nearest.name}】約 ${nearest.distance} 公尺（允許範圍 ${nearest.radius} 公尺內）${accMsg}，${hint}`
   };
 }
 
@@ -1098,9 +1106,9 @@ function processLineLocationCheckIn(userId, replyToken, lat, lng, address) {
     return;
   }
 
-  const gpsAutoMeetings = unsigned.filter(m => m.checkInMode === "GPS自動" && m.lat !== null && m.lng !== null);
+  const gpsAutoMeetings = unsigned.filter(m => (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.lat !== null && m.lng !== null);
   const dualMeetings = unsigned.filter(m => m.checkInMode === "QR+GPS雙重");
-  const qrOnlyMeetings = unsigned.filter(m => m.checkInMode === "純QR" || (m.checkInMode === "GPS自動" && (m.lat === null || m.lng === null)));
+  const qrOnlyMeetings = unsigned.filter(m => m.checkInMode === "純QR" || ((m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && (m.lat === null || m.lng === null)));
 
   const recordSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("簽到紀錄");
   const nowStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd HH:mm:ss");

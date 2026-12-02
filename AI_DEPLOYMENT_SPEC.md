@@ -54,7 +54,11 @@
   * `Col F (Index 5)`：`啟用狀態` (String, 嚴格比對 `"啟用"` 或 `"停用"`)
   * `Col G (Index 6)`：`應到對象` (String, `"全體"` / `"全體教師"` / 空值代表全員；或填寫處室/標籤/姓名，逗號分隔)
   * `Col H (Index 7)`：`會議管理員` (String, 教師姓名，多人以逗號或空白分隔；擁有該場次管理看板權限與 LINE QR 索取權限)
-  * `Col I (Index 8)`：`簽到模式` (String, `"純QR"` / `"GPS自動"` / `"QR+GPS雙重"`，留空預設 `"純QR"`)
+  * `Col I (Index 8)`：`簽到模式` (String, `"純QR"` / `"GPS自動"` / `"GPS+QR備援"` / `"QR+GPS雙重"`，留空預設 `"純QR"`)
+    * `純QR`：僅接受 QR Code / 驗證碼（不要求 GPS）。
+    * `GPS自動`：僅接受 GPS（開頁自動簽到 / 手動重試 / LINE 傳位置），不接受僅掃 QR。
+    * `GPS+QR備援`：GPS 自動為主、QR / 驗證碼備援，**兩者完成一個即可**。
+    * `QR+GPS雙重`：必須同時通過 QR / 驗證碼 **且** GPS 在半徑內。
   * `Col J (Index 9)`：`會場緯度` (Number, Latitude，例如 `25.033964`)
   * `Col K (Index 10)`：`會場經度` (Number, Longitude，例如 `121.564468`)
   * `Col L (Index 11)`：`允許半徑(公尺)` (Number, 正整數，留空預設 `100`；Haversine 球面距離比對)
@@ -67,10 +71,10 @@
   * `Col C (2)`: 教師姓名
   * `Col D (3)`: LINE User ID (手動代簽時為 `"-"`)
   * `Col E (4)`: 簽到狀態 (`"成功"` 或 `"管理員代簽"` 才會計入已簽到)
-  * `Col F (5)`: 驗證訊息 (`"QR碼驗證通過"` / `"GPS定位驗證通過"` / `"LINE位置驗證通過"` / `"QR+GPS雙重驗證通過"`)
+  * `Col F (5)`: 驗證訊息 (`"QR碼驗證通過"` / `"QR碼備援驗證通過"` / `"GPS定位驗證通過"` / `"LINE位置驗證通過"` / `"QR+GPS雙重驗證通過"`)
   * `Col G (6)`: 距離紀錄 (`"距離 XXm"` 或 `"-"`)
   * `Col H (7)`: GPS座標 (`"lat,lng"` 或 `"-"`)
-  * `Col I (8)`: 簽到方式 (`"掃描簽到"` / `"掃描簽到(含GPS)"` / `"GPS自動簽到"` / `"LINE位置簽到"` / `"代簽 (管理員姓名)"`)
+  * `Col I (8)`: 簽到方式 (`"掃描簽到"` / `"掃描簽到(QR備援)"` / `"掃描簽到(含GPS)"` / `"GPS自動簽到"` / `"LINE位置簽到"` / `"代簽 (管理員姓名)"`)
 * **效能特性**：`getInitialData` 與 `processQrCheckIn` 僅讀取 `A:E` 欄並由最後一列倒序掃描（超過 150/100 筆非當日資料即提前 `break`）。
 
 ### 4. `管理員名單`
@@ -115,8 +119,8 @@
   * 若含 `action` 欄位 -> 路由至對應 API：
     * `getInitialData`: `{ myLineUserId }` -> 回傳 `{ isBound, userName, userTitle, isAdmin, isSysAdmin, activeMeetings, activeMeeting }`（`activeMeetings` 內含 `checkInMode, hasGps, radius`）
     * `bindUser`: `{ myLineUserId, name, idCode }` -> 寫入綁定並呼叫 `clearTeacherCache()`
-    * `processQrCheckIn`: `{ myLineUserId, scannedCode, lat?, lng? }` -> 比對開啟中會議 `passcode`，若為 `QR+GPS雙重` 則強制驗證會場 GPS 距離
-    * `processGpsAutoCheckIn`: `{ myLineUserId, lat, lng, accuracy? }` -> 自動比對所有未簽到的 `GPS自動` 會議並寫入簽到紀錄
+    * `processQrCheckIn`: `{ myLineUserId, scannedCode, lat?, lng? }` -> 比對開啟中會議 `passcode`（若為 `GPS自動` 則拒絕純掃碼；若為 `GPS+QR備援` 則直接通過作為備援；若為 `QR+GPS雙重` 則強制驗證會場 GPS 距離）
+    * `processGpsAutoCheckIn`: `{ myLineUserId, lat, lng, accuracy? }` -> 自動比對所有未簽到的 `GPS自動` 與 `GPS+QR備援` 會議並寫入簽到紀錄
     * `getAdminDashboardData`: `{ targetMeetingName, myLineUserId }` -> 回傳應到/實到/未到列表與可管理會議選單
     * `adminManualCheckIn`: `{ name, myLineUserId, targetMeetingName }` -> 管理員代簽
     * `sendReminders`: `{ targetIds, meetingName }` -> 呼叫 LINE Push API 發送催簽訊息
