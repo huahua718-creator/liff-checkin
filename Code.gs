@@ -302,19 +302,26 @@ function getInitialData(myLineUserId) {
   // 1. 取得該教師當前時間段內「所有」符合的會議 (使用快取)
   const activeMeetings = getActiveMeetingsForUser(userName, userGroup);
 
-  // 2. 查詢該教師今日「已簽到」的會議項目 (共用倒序檢索)
-  const signedSet = getTodaySignedSetForUser(myLineUserId);
+  // 2. 查詢該教師今日「已簽到」的會議項目與時間明細 (共用倒序檢索)
+  const signedMap = getTodaySignedMapForUser(myLineUserId);
 
-  // 3. 為每場會議標記是否已簽到 (isSigned) 與簽到模式/GPS 設定
+  // 3. 為每場會議標記是否已簽到 (isSigned)、會議資訊與實際簽到時間
   const meetingsWithStatus = activeMeetings.map(m => {
+    const signedInfo = signedMap.get(m.name);
     return {
       name: m.name,
+      dateRule: m.dateRule || "",
+      startTime: m.startTime || "",
+      endTime: m.endTime || "",
       passcode: m.passcode,
       target: m.target,
       checkInMode: m.checkInMode || "純QR",
       hasGps: (m.lat !== null && m.lng !== null),
       radius: m.radius || 100,
-      isSigned: signedSet.has(m.name)
+      isSigned: Boolean(signedInfo),
+      signedTime: signedInfo ? signedInfo.time : "",
+      signedMethod: signedInfo ? signedInfo.method : "",
+      signedDist: signedInfo ? signedInfo.dist : ""
     };
   });
 
@@ -399,22 +406,23 @@ function calculateDistanceMeters(lat1, lng1, lat2, lng2) {
 }
 
 /**
- * 倒序查詢某位使用者今日已簽到的會議 Set
+ * 倒序查詢某位使用者今日已簽到的會議明細 Map (meetingName -> { time, method, dist })
  */
-function getTodaySignedSetForUser(myLineUserId) {
-  const signedSet = new Set();
-  if (!myLineUserId) return signedSet;
+function getTodaySignedMapForUser(myLineUserId) {
+  const signedMap = new Map();
+  if (!myLineUserId) return signedMap;
   const cleanId = myLineUserId.toString().trim();
   const todayStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd");
   const recordSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("簽到紀錄");
-  if (!recordSheet) return signedSet;
+  if (!recordSheet) return signedMap;
 
   const lastRow = recordSheet.getLastRow();
   if (lastRow > 1) {
-    const records = recordSheet.getRange(2, 1, lastRow - 1, 5).getValues();
+    const records = recordSheet.getRange(2, 1, lastRow - 1, 9).getValues();
     for (let i = records.length - 1; i >= 0; i--) {
       if (!records[i][0]) continue;
-      const rTime = Utilities.formatDate(new Date(records[i][0]), "Asia/Taipei", "yyyy/MM/dd");
+      const rDate = new Date(records[i][0]);
+      const rTime = Utilities.formatDate(rDate, "Asia/Taipei", "yyyy/MM/dd");
       if (rTime !== todayStr && (records.length - i) > 150) break;
 
       const rMeeting = records[i][1] ? records[i][1].toString().trim() : "";
@@ -422,11 +430,17 @@ function getTodaySignedSetForUser(myLineUserId) {
       const rStatus = records[i][4] ? records[i][4].toString().trim() : "";
 
       if (rTime === todayStr && rLineId === cleanId && (rStatus === "成功" || rStatus === "管理員代簽")) {
-        signedSet.add(rMeeting);
+        if (!signedMap.has(rMeeting)) {
+          signedMap.set(rMeeting, {
+            time: Utilities.formatDate(rDate, "Asia/Taipei", "yyyy/MM/dd HH:mm:ss"),
+            dist: records[i][6] ? records[i][6].toString().trim() : "-",
+            method: records[i][8] ? records[i][8].toString().trim() : (rStatus === "管理員代簽" ? "管理員代簽" : "簽到")
+          });
+        }
       }
     }
   }
-  return signedSet;
+  return signedMap;
 }
 
 function processQrCheckIn(myLineUserId, scannedCode, lat, lng) {
@@ -448,9 +462,13 @@ function processQrCheckIn(myLineUserId, scannedCode, lat, lng) {
     return { success: false, message: "⚠️ 簽到失敗：條碼不符！您掃描的不是您當前需參加會議的官方 QR Code。" };
   }
 
-  const signedSet = getTodaySignedSetForUser(myLineUserId);
-  if (signedSet.has(targetMeeting.name)) {
-    return { success: false, message: `您剛才已完成【${targetMeeting.name}】的簽到，請勿重複簽到！` };
+  const signedMap = getTodaySignedMapForUser(myLineUserId);
+  if (signedMap.has(targetMeeting.name)) {
+    const existing = signedMap.get(targetMeeting.name);
+    return {
+      success: false,
+      message: `您已於 ${existing.time} 完成【${targetMeeting.name}】簽到（${existing.method}），請勿重複簽到！`
+    };
   }
 
   if (targetMeeting.checkInMode === "GPS自動") {
@@ -505,7 +523,14 @@ function processQrCheckIn(myLineUserId, scannedCode, lat, lng) {
     ]);
   }
 
-  return { success: true, message: `🎉 【${targetMeeting.name}】簽到成功！` };
+  const meetingTimeInfo = (targetMeeting.dateRule || targetMeeting.startTime)
+    ? `\n📅 會議時段：${targetMeeting.dateRule} ${targetMeeting.startTime}-${targetMeeting.endTime}（對象：${targetMeeting.target || "全體"}）`
+    : "";
+  const distSuffix = (distNote && distNote !== "-") ? `（${distNote}）` : "";
+  return {
+    success: true,
+    message: `🎉 【${targetMeeting.name}】簽到成功！${meetingTimeInfo}\n🕒 簽到時間：${nowStr}\n📌 簽到方式：${methodNote}${distSuffix}`
+  };
 }
 
 /**
@@ -524,9 +549,9 @@ function processGpsAutoCheckIn(myLineUserId, lat, lng, accuracy) {
   }
 
   const activeMeetings = getActiveMeetingsForUser(teacherInfo.name, teacherInfo.group);
-  const signedSet = getTodaySignedSetForUser(myLineUserId);
+  const signedMap = getTodaySignedMapForUser(myLineUserId);
   const gpsCandidates = activeMeetings.filter(m =>
-    !signedSet.has(m.name) && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.lat !== null && m.lng !== null
+    !signedMap.has(m.name) && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.lat !== null && m.lng !== null
   );
 
   if (gpsCandidates.length === 0) {
@@ -547,19 +572,29 @@ function processGpsAutoCheckIn(myLineUserId, lat, lng, accuracy) {
           "成功", "GPS定位驗證通過", `距離 ${dist}m`, `${numLat.toFixed(6)},${numLng.toFixed(6)}`, "GPS自動簽到"
         ]);
       }
-      checkedIn.push({ name: m.name, distance: dist, mode: m.checkInMode });
+      checkedIn.push({
+        name: m.name,
+        dateRule: m.dateRule || "",
+        startTime: m.startTime || "",
+        endTime: m.endTime || "",
+        target: m.target || "全體",
+        distance: dist,
+        mode: m.checkInMode
+      });
     } else {
       outOfRange.push({ name: m.name, distance: dist, radius: m.radius, mode: m.checkInMode });
     }
   });
 
   if (checkedIn.length > 0) {
-    const names = checkedIn.map(c => `【${c.name}】(距離 ${c.distance}m)`).join("、");
+    const details = checkedIn.map(c =>
+      `• 【${c.name}】（${c.dateRule} ${c.startTime}-${c.endTime}｜距離 ${c.distance}m）`
+    ).join("\n");
     return {
       success: true,
       checkedIn: checkedIn,
       outOfRange: outOfRange,
-      message: `🎉 已透過 GPS 自動完成簽到：${names}`
+      message: `🎉 GPS 自動簽到成功！\n${details}\n🕒 簽到時間：${nowStr}`
     };
   }
 
@@ -756,6 +791,9 @@ function getActiveMeetingsForUser(teacherName, teacherGroup) {
         if (isTeacherMatchMeetingTarget(teacherName, teacherGroup, m.target)) {
           activeMeetings.push({
             name: m.name,
+            dateRule: m.dateRule || "",
+            startTime: m.startTime || "",
+            endTime: m.endTime || "",
             passcode: m.passcode,
             target: m.target,
             checkInMode: m.checkInMode || "純QR",
@@ -1096,12 +1134,16 @@ function processLineLocationCheckIn(userId, replyToken, lat, lng, address) {
     return;
   }
 
-  const signedSet = getTodaySignedSetForUser(userId);
-  const unsigned = activeMeetings.filter(m => !signedSet.has(m.name));
+  const signedMap = getTodaySignedMapForUser(userId);
+  const unsigned = activeMeetings.filter(m => !signedMap.has(m.name));
   if (unsigned.length === 0) {
+    const summaryLines = activeMeetings.map(m => {
+      const info = signedMap.get(m.name);
+      return `• 【${m.name}】(${m.dateRule} ${m.startTime}-${m.endTime})\n   🕒 ${info ? info.time : "今日已簽到"}（${info ? info.method : "已完成"}）`;
+    }).join("\n");
     replyLineMessage(replyToken, [{
       type: "text",
-      text: `✅ ${teacherInfo.name} 老師您好：您今日需參加的會議皆已完成簽到！`
+      text: `✅ ${teacherInfo.name} 老師您好：您今日需參加的會議皆已完成簽到！\n\n${summaryLines}`
     }], quickReply);
     return;
   }
@@ -1127,7 +1169,7 @@ function processLineLocationCheckIn(userId, replyToken, lat, lng, address) {
           "成功", "LINE位置驗證通過", `距離 ${dist}m`, `${numLat.toFixed(6)},${numLng.toFixed(6)}`, "LINE位置簽到"
         ]);
       }
-      successList.push(`✅ 【${m.name}】（距離會場 ${dist}m）`);
+      successList.push(`✅ 【${m.name}】\n   📅 ${m.dateRule} ${m.startTime}-${m.endTime}｜距離會場 ${dist}m`);
     } else {
       outOfRangeList.push(`❌ 【${m.name}】：距離約 ${dist}m（需在 ${m.radius}m 內）`);
     }
@@ -1135,7 +1177,7 @@ function processLineLocationCheckIn(userId, replyToken, lat, lng, address) {
 
   const replyLines = [];
   if (successList.length > 0) {
-    replyLines.push(`🎉 ${teacherInfo.name} 老師，位置簽到成功！\n${successList.join("\n")}`);
+    replyLines.push(`🎉 ${teacherInfo.name} 老師，位置簽到成功！\n🕒 簽到時間：${nowStr}\n${successList.join("\n")}`);
   }
   if (outOfRangeList.length > 0) {
     replyLines.push(`⚠️ 以下場次距離超出範圍：\n${outOfRangeList.join("\n")}`);

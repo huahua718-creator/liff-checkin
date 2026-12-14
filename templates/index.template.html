@@ -329,6 +329,14 @@
     }).then(res => res.json());
   }
 
+  function getTodayDatePrefix() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}/${m}/${d}`;
+  }
+
   // 繪製多會議卡片列表
   function renderMeetings(meetings, isFromCache = false) {
     const meetingBox = document.getElementById('meetingBox');
@@ -352,6 +360,7 @@
       return;
     }
 
+    const todayPrefix = getTodayDatePrefix();
     const gpsRetryBtn = document.getElementById('gpsRetryBtn');
     const hasPendingGpsAuto = !isFromCache && meetings.some(m => !m.isSigned && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.hasGps);
     if (gpsRetryBtn) {
@@ -365,15 +374,36 @@
 
     meetings.forEach(m => {
       const mode = m.checkInMode || "純QR";
-      if (m.isSigned) {
-        // 已簽到：綠色卡片
+      const scheduleText = (m.dateRule || m.startTime)
+        ? `📅 會議時段：${m.dateRule || '-'} ${m.startTime || ''}${m.endTime ? '-' + m.endTime : ''}（對象：${m.target || '全體'}）`
+        : `👥 應到對象：${m.target || '全體'}`;
+
+      // 若來自快取且簽到日期不是今天，先顯示同步確認中，避免把上週紀錄誤認成這次
+      const isSignedToday = m.isSigned && (!isFromCache || (m.signedTime && m.signedTime.startsWith(todayPrefix)));
+
+      if (isSignedToday) {
+        const signedTimeDisplay = m.signedTime ? m.signedTime : `${todayPrefix} 已簽到`;
+        const signedMethodDisplay = m.signedMethod ? m.signedMethod : '已完成簽到';
+        const distDisplay = (m.signedDist && m.signedDist !== '-') ? `（${m.signedDist}）` : '';
+
+        // 已簽到：綠色卡片（含會議資訊 + 簽到時間 + 簽到成功）
         html += `
           <div style="background:#e6f4ea; border:1px solid #137333; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
-            <div style="color:#137333; font-weight:bold; font-size:16px;">🟢 【${m.name}】</div>
-            <div style="color:#202124; font-size:13px; margin-top:4px;">✅ 您已完成簽到</div>
+            <div style="color:#137333; font-weight:bold; font-size:16px;">🟢 【${m.name}】簽到成功</div>
+            <div style="color:#202124; font-size:13px; margin-top:6px; line-height:1.55;">
+              ${scheduleText}<br>
+              🕒 簽到時間：<b>${signedTimeDisplay}</b><br>
+              📌 簽到方式：${signedMethodDisplay}${distDisplay}
+            </div>
+          </div>`;
+      } else if (isFromCache && m.isSigned) {
+        html += `
+          <div style="background:#f8f9fa; border:1px solid #ced4da; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
+            <div style="color:#495057; font-weight:bold; font-size:16px;">⏳ 【${m.name}】正在確認今日簽到狀態...</div>
+            <div style="color:#6c757d; font-size:13px; margin-top:4px;">${scheduleText}</div>
           </div>`;
       } else {
-        // 未簽到：依簽到模式顯示不同指引
+        // 未簽到：橘色卡片（含會議時段資訊）
         let badgeText = "📍 開放簽到中";
         let guideText = "👉 請點擊下方按鈕，掃描現場條碼或輸入驗證碼完成簽到。";
         if (mode === "GPS自動") {
@@ -389,6 +419,7 @@
         html += `
           <div style="background:#fef7e0; border:1px solid #b06000; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
             <div style="color:#b06000; font-weight:bold; font-size:16px;">【${m.name}】${badgeText}</div>
+            <div style="color:#495057; font-size:13px; margin-top:5px;">${scheduleText}</div>
             <div style="color:#5f6368; font-size:13px; margin-top:4px;">${guideText}</div>
           </div>`;
       }
