@@ -110,12 +110,15 @@
 
 ---
 
-## 🔌 五、API 通訊規格 (`doPost`)
+## 🔌 五、API 通訊規格 (`doGet` / `doPost`)
 
-* **請求方式**：`POST`
-* **Header**：`Content-Type: text/plain`（**極重要**：GAS Web App 不支援自訂 CORS preflight `OPTIONS`，必須使用 `text/plain` 避免瀏覽器阻擋請求！）
-* **Body (JSON string)**：
-  * 若含 `events` 陣列 -> 判定為 LINE Bot Webhook 事件 (`handleLineWebhook`，支援文字指令選單與 `location` 位置訊息自動簽到)。
+* **`doGet` 端點**：
+  * `GET ?action=downloadReport&token=<uuid>`：驗證 `CacheService` 內 15 分鐘有效之 `REPORT_DL_<token>`，回傳 UTF-8 BOM CSV 歷次會議出席報表（由 LINE Bot `報表：<會議名>` 指令產生連結）。
+* **`doPost` 端點**：
+  * **請求方式**：`POST`
+  * **Header**：`Content-Type: text/plain`（**極重要**：GAS Web App 不支援自訂 CORS preflight `OPTIONS`，必須使用 `text/plain` 避免瀏覽器阻擋請求！）
+  * **Body (JSON string)**：
+    * 若含 `events` 陣列 -> 判定為 LINE Bot Webhook 事件 (`handleLineWebhook`，支援文字指令選單、`報表` 選單與 `location` 位置訊息自動簽到)。
   * 若含 `action` 欄位 -> 路由至對應 API：
     * `getInitialData`: `{ myLineUserId }` -> 回傳 `{ isBound, userName, userTitle, isAdmin, isSysAdmin, activeMeetings, activeMeeting }`（`activeMeetings` 內含 `checkInMode, hasGps, radius`）
     * `bindUser`: `{ myLineUserId, name, idCode }` -> 寫入綁定並呼叫 `clearTeacherCache()`

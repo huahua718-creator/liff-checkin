@@ -196,8 +196,36 @@ function clearAllSystemCaches() {
 }
 
 // ==========================================
-// API 主路由 ( doPost ) - 相容 LIFF 與 LINE Webhook
+// API 主路由 ( doGet / doPost ) - 相容 LIFF、LINE Webhook 與報表下載
 // ==========================================
+function doGet(e) {
+  try {
+    if (e && e.parameter && e.parameter.action === "downloadReport" && e.parameter.token) {
+      const token = e.parameter.token.toString().trim();
+      const raw = getAppCache().get("REPORT_DL_" + token);
+      if (!raw) {
+        return HtmlService.createHtmlOutput(
+          "<div style='font-family:sans-serif;padding:24px;text-align:center;'>" +
+          "<h3>⚠️ 報表下載連結已過期或無效</h3>" +
+          "<p>連結有效期限為 15 分鐘，請回到 LINE 官方帳號重新點擊「📈 產生簽到報表」。</p></div>"
+        );
+      }
+      const meta = JSON.parse(raw);
+      const csvContent = buildMeetingReportCsv(meta.meetingName);
+      if (!csvContent) {
+        return ContentService.createTextOutput("找不到指定的會議資料").setMimeType(ContentService.MimeType.TEXT);
+      }
+      const safeFileName = meta.meetingName.replace(/[\\/:*?"<>|]/g, "_") + "_歷次簽到報表.csv";
+      return ContentService.createTextOutput("\uFEFF" + csvContent)
+        .setMimeType(ContentService.MimeType.CSV)
+        .downloadAsFile(safeFileName);
+    }
+    return ContentService.createTextOutput("QRcode 簽到系統 API 運作正常").setMimeType(ContentService.MimeType.TEXT);
+  } catch (err) {
+    return ContentService.createTextOutput("下載異常: " + err.toString()).setMimeType(ContentService.MimeType.TEXT);
+  }
+}
+
 function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
@@ -732,21 +760,23 @@ function isSystemAdmin(myLineUserId) {
 }
 
 // 取得使用者可存取/管理的所有會議 (使用快取)
-function getManageableMeetingsForUser(userName, myLineUserId) {
+function getManageableMeetingsForUser(userName, myLineUserId, includeDisabled) {
   const allMeetings = getCachedMeetings();
   const sysAdmin = isSystemAdmin(myLineUserId);
   const manageableList = [];
 
   for (let i = 0; i < allMeetings.length; i++) {
     const m = allMeetings[i];
-    if (m.status !== "啟用" || !m.name) continue;
+    if (!m.name) continue;
+    if (!includeDisabled && m.status !== "啟用") continue;
 
     // 權限檢查：若為最高系統管理員 OR 人名包含在 H 欄中
     if (sysAdmin || isNameInMeetingAdmins(userName, m.meetingAdmins)) {
       manageableList.push({
         name: m.name,
         passcode: m.passcode,
-        target: m.target
+        target: m.target,
+        status: m.status
       });
     }
   }
@@ -808,16 +838,17 @@ function getActiveMeetingsForUser(teacherName, teacherGroup) {
   return activeMeetings;
 }
 
-function getMeetingByName(name) {
+function getMeetingByName(name, includeDisabled) {
   if (!name) return null;
   const allMeetings = getCachedMeetings();
   for (let i = 0; i < allMeetings.length; i++) {
     const m = allMeetings[i];
-    if (m.name === name.trim() && m.status === "啟用") {
+    if (m.name === name.trim() && (includeDisabled || m.status === "啟用")) {
       return {
         name: m.name,
         passcode: m.passcode,
-        target: m.target
+        target: m.target,
+        status: m.status
       };
     }
   }
@@ -942,7 +973,7 @@ function handleLineWebhook(events) {
       const teacherInfo = getTeacherInfoByLineId(userId);
       const userName = teacherInfo ? teacherInfo.name : "";
       const sysAdmin = isSystemAdmin(userId);
-      const manageableMeetings = getManageableMeetingsForUser(userName, userId);
+      const manageableMeetings = getManageableMeetingsForUser(userName, userId, true);
       const isAdmin = sysAdmin || manageableMeetings.length > 0;
 
       // 1. 若非管理員：提供一般同仁友善引導 (含一鍵傳送位置按鈕)
@@ -954,6 +985,11 @@ function handleLineWebhook(events) {
       // 2. 管理員指令處理 (點擊或輸入文字)
       if (lowerText === "qrcode" || lowerText === "qr" || userText.includes("條碼") || userText.includes("qr碼")) {
         processAdminQrCodeRequest(userId, replyToken);
+      } else if (/^報表[：:]/.test(userText)) {
+        const targetName = userText.replace(/^報表[：:]/, "").trim();
+        processAdminReportRequest(userId, replyToken, targetName);
+      } else if (userText.includes("報表") || lowerText === "report") {
+        sendAdminReportSelectionMenu(userId, replyToken, userName);
       } else if (userText.includes("概況") || userText.includes("狀況") || userText.includes("統計") || lowerText === "status") {
         processAdminStatusRequest(userId, replyToken);
       } else if (userText.includes("未到") || userText.includes("未簽") || userText.includes("缺席")) {
@@ -1041,6 +1077,14 @@ function getAdminQuickReplyItems() {
       type: "action",
       action: {
         type: "message",
+        label: "📈 產生簽到報表",
+        text: "報表"
+      }
+    },
+    {
+      type: "action",
+      action: {
+        type: "message",
         label: "🔄 清除快取",
         text: "清除快取"
       }
@@ -1081,6 +1125,7 @@ function sendAdminMenu(userId, replyToken, userName) {
 📷 【QR】：產生今日會議現場簽到條碼
 📊 【簽到概況】：查看今日會議應到/實到統計
 👥 【未簽到名單】：列出尚未完成簽到的同仁
+📈 【報表】：選擇會議產生歷次出席報表與 CSV 下載
 🔄 【清除快取】：手動清除試算表快取
 📱 【開啟管理看板】：進入手機簽到與管理看板
 
@@ -1399,6 +1444,121 @@ function processAdminClearCacheRequest(userId, replyToken) {
   }], getAdminQuickReplyItems());
 }
 
+// 5. LINE Bot：顯示可產生報表的會議選擇選單
+function sendAdminReportSelectionMenu(userId, replyToken, userName) {
+  const teacherInfo = getTeacherInfoByLineId(userId);
+  const name = userName || (teacherInfo ? teacherInfo.name : "管理員");
+  const manageableMeetings = getManageableMeetingsForUser(name, userId, true);
+
+  if (!manageableMeetings || manageableMeetings.length === 0) {
+    replyLineMessage(replyToken, [{
+      type: "text",
+      text: "ℹ️ 目前查無您可管理或可產生報表的會議。"
+    }], getAdminQuickReplyItems());
+    return;
+  }
+
+  const quickItems = manageableMeetings.slice(0, 12).map(m => ({
+    type: "action",
+    action: {
+      type: "message",
+      label: ("📈 " + m.name).substring(0, 20),
+      text: "報表：" + m.name
+    }
+  }));
+  quickItems.push({
+    type: "action",
+    action: {
+      type: "message",
+      label: "🔙 返回主選單",
+      text: "選單"
+    }
+  });
+
+  const listText = manageableMeetings.map((m, idx) =>
+    `${idx + 1}. ${m.name} (${m.status || "啟用"})`
+  ).join("\n");
+
+  replyLineMessage(replyToken, [{
+    type: "text",
+    text: `📈 【產生歷次會議出席報表】\n請點擊下方按鈕選擇會議，系統將直接回傳歷次出席統計與 CSV 下載連結（無需開啟試算表）：\n\n${listText}`
+  }], quickItems);
+}
+
+// 6. LINE Bot：執行報表產生並回傳摘要 + 15 分鐘 CSV 下載連結
+function processAdminReportRequest(userId, replyToken, meetingName) {
+  const teacherInfo = getTeacherInfoByLineId(userId);
+  const userName = teacherInfo ? teacherInfo.name : "";
+  const sysAdmin = isSystemAdmin(userId);
+  const manageableMeetings = getManageableMeetingsForUser(userName, userId, true);
+  const allowed = sysAdmin || manageableMeetings.some(m => m.name === meetingName);
+
+  if (!allowed) {
+    replyLineMessage(replyToken, [{
+      type: "text",
+      text: `⚠️ 您無權限查詢或產生【${meetingName}】的出席報表。`
+    }], getAdminQuickReplyItems());
+    return;
+  }
+
+  const reportData = buildMeetingReportData(meetingName);
+  if (!reportData.success) {
+    replyLineMessage(replyToken, [{
+      type: "text",
+      text: `⚠️ ${reportData.message}`
+    }], getAdminQuickReplyItems());
+    return;
+  }
+
+  // 同時在試算表更新「報表_會議名稱」工作表
+  const sheetRes = generateAttendanceReport(meetingName);
+
+  // 建立 15 分鐘有效的安全 CSV 下載連結
+  let downloadUrl = "";
+  try {
+    const webAppUrl = ScriptApp.getService().getUrl();
+    if (webAppUrl) {
+      const token = Utilities.getUuid().replace(/-/g, "");
+      getAppCache().put("REPORT_DL_" + token, JSON.stringify({ meetingName: meetingName }), 900);
+      downloadUrl = `${webAppUrl}?action=downloadReport&token=${token}`;
+    }
+  } catch (e) {}
+
+  let msgText = `📈 【${reportData.meetingName}】歷次簽到報表\n`;
+  msgText += `📌 應到對象：${reportData.target}（每場應到 ${reportData.totalTarget} 人）\n`;
+  msgText += `📅 累計開會：${reportData.sessionCount} 次\n`;
+
+  if (reportData.sessionCount === 0) {
+    msgText += `\n☕ 目前尚無任何簽到紀錄。`;
+  } else {
+    msgText += `📊 整體出席率：${reportData.overallRate}（${reportData.totalActualAttendances}/${reportData.totalExpectedAttendances} 人次）\n`;
+    msgText += `\n【各次開會出席摘要（由新到舊）】`;
+
+    const recentSessions = reportData.perDateSummary.slice().reverse().slice(0, 8);
+    recentSessions.forEach(s => {
+      const absentText = s.absentNames.length === 0
+        ? "全員到齊"
+        : (s.absentNames.length <= 8 ? `未到：${s.absentNames.join("、")}` : `未到 ${s.absentNames.length} 人`);
+      msgText += `\n• ${s.dateKey}｜實到 ${s.attendedCount}/${s.totalTarget} (${s.rate})\n   ${absentText}`;
+    });
+    if (reportData.perDateSummary.length > 8) {
+      msgText += `\n...另有 ${reportData.perDateSummary.length - 8} 場較早紀錄，請下載完整報表查看`;
+    }
+  }
+
+  if (downloadUrl) {
+    msgText += `\n\n📥 【免開試算表直接下載 CSV 報表（15 分鐘內有效）】\n${downloadUrl}`;
+  }
+  if (sheetRes && sheetRes.sheetUrl) {
+    msgText += `\n\n📑 【試算表統計頁籤 (${sheetRes.sheetName})】\n${sheetRes.sheetUrl}`;
+  }
+
+  replyLineMessage(replyToken, [{
+    type: "text",
+    text: msgText
+  }], getAdminQuickReplyItems());
+}
+
 function getTodayEnabledMeetings() {
   const allMeetings = getCachedMeetings();
   const now = new Date();
@@ -1555,55 +1715,201 @@ function getAllMeetingNames() {
   return names;
 }
 
+/**
+ * 彙整指定會議（包含所有同名稱之歷次開會紀錄）的完整統計資料
+ */
+function buildMeetingReportData(meetingName) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const meetingInfo = getMeetingByName(meetingName, true) || getLatestEnabledMeeting();
+  if (!meetingInfo) {
+    return { success: false, message: "找不到指定的會議設定資料！" };
+  }
+
+  const targetName = meetingInfo.name;
+  const recordSheet = ss.getSheetByName("簽到紀錄");
+
+  const teachers = getCachedTeachers();
+  const teacherGroupMap = new Map();
+  const targetTeachers = [];
+  for (let i = 0; i < teachers.length; i++) {
+    const tName = teachers[i].name;
+    if (!tName) continue;
+    const tGroup = teachers[i].group || "";
+    teacherGroupMap.set(tName, tGroup);
+    if (isTeacherMatchMeetingTarget(tName, tGroup, meetingInfo.target)) {
+      targetTeachers.push({ name: tName, group: tGroup });
+    }
+  }
+
+  const dateSet = new Set();
+  const matrixMap = new Map(); // teacherName -> Map(dateKey -> recordInfo)
+  const detailRecords = [];
+
+  if (recordSheet) {
+    const lastRow = recordSheet.getLastRow();
+    if (lastRow > 1) {
+      const records = recordSheet.getRange(2, 1, lastRow - 1, 9).getValues();
+      for (let i = 1 - 1; i < records.length; i++) {
+        if (!records[i][0]) continue;
+        const rMeeting = records[i][1] ? records[i][1].toString().trim() : "";
+        const rStatus = records[i][4] ? records[i][4].toString().trim() : "";
+        if (rMeeting !== targetName || (rStatus !== "成功" && rStatus !== "管理員代簽")) continue;
+
+        const rDate = new Date(records[i][0]);
+        const dateKey = Utilities.formatDate(rDate, "Asia/Taipei", "yyyy/MM/dd");
+        const fullTime = Utilities.formatDate(rDate, "Asia/Taipei", "yyyy/MM/dd HH:mm:ss");
+        const shortTime = Utilities.formatDate(rDate, "Asia/Taipei", "HH:mm");
+        const rName = records[i][2] ? records[i][2].toString().trim() : "";
+        const rDist = records[i][6] ? records[i][6].toString().trim() : "-";
+        const rMethod = records[i][8] ? records[i][8].toString().trim() : (records[i][5] || "簽到");
+
+        dateSet.add(dateKey);
+        if (!matrixMap.has(rName)) matrixMap.set(rName, new Map());
+        matrixMap.get(rName).set(dateKey, {
+          fullTime: fullTime,
+          shortTime: shortTime,
+          method: rMethod,
+          dist: rDist,
+          status: rStatus
+        });
+
+        detailRecords.push({
+          dateKey: dateKey,
+          fullTime: fullTime,
+          name: rName,
+          group: teacherGroupMap.get(rName) || "-",
+          status: rStatus === "管理員代簽" ? "已出席(代簽)" : "已出席",
+          method: rMethod,
+          dist: rDist
+        });
+      }
+    }
+  }
+
+  // 依開會日期由舊到新排列矩陣欄位；明細依時間由新到舊排列
+  const dates = Array.from(dateSet).sort();
+  detailRecords.sort((a, b) => (b.fullTime > a.fullTime ? 1 : b.fullTime < a.fullTime ? -1 : 0));
+
+  const sessionCount = dates.length;
+  const totalTarget = targetTeachers.length;
+  const perDateSummary = dates.map(dateKey => {
+    let attendedCount = 0;
+    const absentNames = [];
+    targetTeachers.forEach(t => {
+      const tDates = matrixMap.get(t.name);
+      if (tDates && tDates.has(dateKey)) {
+        attendedCount++;
+      } else {
+        absentNames.push(t.name);
+      }
+    });
+    const rate = totalTarget > 0 ? ((attendedCount / totalTarget) * 100).toFixed(1) + "%" : "0%";
+    return {
+      dateKey: dateKey,
+      attendedCount: attendedCount,
+      totalTarget: totalTarget,
+      rate: rate,
+      absentNames: absentNames
+    };
+  });
+
+  let totalActualAttendances = 0;
+  const teacherMatrix = targetTeachers.map(t => {
+    const tDates = matrixMap.get(t.name);
+    let attendedSessions = 0;
+    const cells = dates.map(dateKey => {
+      const info = tDates ? tDates.get(dateKey) : null;
+      if (info) {
+        attendedSessions++;
+        return `✅ ${info.shortTime} (${info.method})`;
+      }
+      return "❌ 未出席";
+    });
+    totalActualAttendances += attendedSessions;
+    const personalRate = sessionCount > 0 ? ((attendedSessions / sessionCount) * 100).toFixed(1) + "%" : "0%";
+    return {
+      name: t.name,
+      group: t.group || "-",
+      attendedSessions: attendedSessions,
+      totalSessions: sessionCount,
+      personalRate: personalRate,
+      cells: cells
+    };
+  });
+
+  const totalExpectedAttendances = totalTarget * sessionCount;
+  const overallRate = totalExpectedAttendances > 0
+    ? ((totalActualAttendances / totalExpectedAttendances) * 100).toFixed(1) + "%"
+    : "0%";
+
+  return {
+    success: true,
+    meetingName: targetName,
+    target: meetingInfo.target || "全體",
+    dates: dates,
+    sessionCount: sessionCount,
+    totalTarget: totalTarget,
+    totalExpectedAttendances: totalExpectedAttendances,
+    totalActualAttendances: totalActualAttendances,
+    overallRate: overallRate,
+    perDateSummary: perDateSummary,
+    teacherMatrix: teacherMatrix,
+    detailRecords: detailRecords
+  };
+}
+
+/**
+ * 產生歷次會議出席報表之 CSV 字串（供 LINE Bot 下載連結使用）
+ */
+function buildMeetingReportCsv(meetingName) {
+  const data = buildMeetingReportData(meetingName);
+  if (!data.success) return "";
+
+  const escapeCsv = val => {
+    const str = (val === undefined || val === null) ? "" : val.toString();
+    return `"${str.replace(/"/g, '""')}"`;
+  };
+  const lines = [];
+  const nowStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd HH:mm");
+
+  lines.push([`【${data.meetingName}】歷次會議出席統計報表`, `報表產生時間：${nowStr}`].map(escapeCsv).join(","));
+  lines.push(["統計場次數", "每場應到人數", "總應到人次", "總實到人次", "整體出席率"].map(escapeCsv).join(","));
+  lines.push([data.sessionCount, data.totalTarget, data.totalExpectedAttendances, data.totalActualAttendances, data.overallRate].map(escapeCsv).join(","));
+  lines.push("");
+
+  lines.push(["=== 教師歷次出席總表 ==="].map(escapeCsv).join(","));
+  const matrixHeaders = ["教師姓名", "職務/標籤", "累計出席次數", "個人出席率"].concat(
+    data.dates.length > 0 ? data.dates : ["目前狀態"]
+  );
+  lines.push(matrixHeaders.map(escapeCsv).join(","));
+
+  data.teacherMatrix.forEach(t => {
+    const row = [
+      t.name,
+      t.group,
+      `${t.attendedSessions}/${t.totalSessions}`,
+      t.personalRate
+    ].concat(data.dates.length > 0 ? t.cells : ["尚無開會紀錄"]);
+    lines.push(row.map(escapeCsv).join(","));
+  });
+
+  lines.push("");
+  lines.push(["=== 所有同會議簽到明細紀錄 (由新到舊) ==="].map(escapeCsv).join(","));
+  lines.push(["開會日期", "簽到時間", "教師姓名", "職務/標籤", "簽到狀態", "簽到方式", "誤差距離"].map(escapeCsv).join(","));
+  data.detailRecords.forEach(r => {
+    lines.push([r.dateKey, r.fullTime, r.name, r.group, r.status, r.method, r.dist].map(escapeCsv).join(","));
+  });
+
+  return lines.join("\r\n");
+}
+
 function generateAttendanceReport(meetingName) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const meetingInfo = getMeetingByName(meetingName) || getLatestEnabledMeeting();
-    if (!meetingInfo) return { success: false, message: "找不到指定的會議設定資料！" };
+    const data = buildMeetingReportData(meetingName);
+    if (!data.success) return { success: false, message: data.message };
 
-    const recordSheet = ss.getSheetByName("簽到紀錄");
-
-    const checkInMap = new Map();
-    if (recordSheet) {
-      const records = recordSheet.getDataRange().getValues();
-      for (let i = 1; i < records.length; i++) {
-        const rMeeting = records[i][1] ? records[i][1].toString().trim() : "";
-        const rStatus = records[i][4] ? records[i][4].toString().trim() : "";
-        if (rMeeting === meetingName && (rStatus === "成功" || rStatus === "管理員代簽")) {
-          const rName = records[i][2] ? records[i][2].toString().trim() : "";
-          const rTime = records[i][0] ? Utilities.formatDate(new Date(records[i][0]), "Asia/Taipei", "yyyy/MM/dd HH:mm:ss") : "";
-          const rMethod = records[i][8] ? records[i][8].toString().trim() : (records[i][5] || "簽到");
-          checkInMap.set(rName, { time: rTime, status: "已出席", method: rMethod });
-        }
-      }
-    }
-
-    const teachers = getCachedTeachers();
-    const reportRows = [];
-    let attendedCount = 0;
-    let totalTarget = 0;
-
-    for (let i = 0; i < teachers.length; i++) {
-      const tName = teachers[i].name;
-      if (!tName) continue;
-      const tGroup = teachers[i].group;
-
-      if (isTeacherMatchMeetingTarget(tName, tGroup, meetingInfo.target)) {
-        totalTarget++;
-        if (checkInMap.has(tName)) {
-          attendedCount++;
-          const info = checkInMap.get(tName);
-          reportRows.push([tName, tGroup || "-", "已出席", info.time, info.method]);
-        } else {
-          reportRows.push([tName, tGroup || "-", "未出席", "-", "-"]);
-        }
-      }
-    }
-
-    const absentCount = totalTarget - attendedCount;
-    const rate = totalTarget > 0 ? ((attendedCount / totalTarget) * 100).toFixed(1) + "%" : "0%";
-
-    const cleanSheetName = `報表_${meetingName.substring(0, 15)}`;
+    const cleanSheetName = `報表_${data.meetingName.substring(0, 15)}`;
     let reportSheet = ss.getSheetByName(cleanSheetName);
     if (reportSheet) {
       reportSheet.clear();
@@ -1611,33 +1917,116 @@ function generateAttendanceReport(meetingName) {
       reportSheet = ss.insertSheet(cleanSheetName);
     }
 
-    reportSheet.getRange("A1").setValue(`📊 【${meetingName}】會議出席統計報表`).setFontSize(14).setFontWeight("bold");
-    reportSheet.getRange("A2:E2").setValues([["應到人數", "實到人數", "未到人數", "出席率", "報表建立時間"]])
-      .setFontWeight("bold").setBackground("#e2e8f0").setHorizontalAlignment("center");
-    
-    const nowStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd HH:mm");
-    reportSheet.getRange("A3:E3").setValues([[totalTarget, attendedCount, absentCount, rate, nowStr]])
+    reportSheet.getRange("A1")
+      .setValue(`📊 【${data.meetingName}】歷次會議出席統計報表 (共 ${data.sessionCount} 次)`)
+      .setFontSize(14)
+      .setFontWeight("bold");
+
+    reportSheet.getRange("A2:F2")
+      .setValues([["統計場次數", "每場應到人數", "總應到人次", "總實到人次", "整體出席率", "報表建立時間"]])
+      .setFontWeight("bold")
+      .setBackground("#e2e8f0")
       .setHorizontalAlignment("center");
 
-    reportSheet.getRange("A5:E5").setValues([["教師姓名", "職務/標籤", "出席狀態", "簽到時間", "簽到方式"]])
-      .setFontWeight("bold").setBackground("#1DB446").setFontColor("#ffffff").setHorizontalAlignment("center");
+    const nowStr = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd HH:mm");
+    reportSheet.getRange("A3:F3")
+      .setValues([[data.sessionCount, data.totalTarget, data.totalExpectedAttendances, data.totalActualAttendances, data.overallRate, nowStr]])
+      .setHorizontalAlignment("center");
 
-    if (reportRows.length > 0) {
-      reportSheet.getRange(6, 1, reportRows.length, 5).setValues(reportRows);
-      for (let r = 0; r < reportRows.length; r++) {
-        const statusCell = reportSheet.getRange(6 + r, 3);
-        if (reportRows[r][2] === "已出席") {
-          statusCell.setBackground("#d4edda").setFontColor("#155724").setFontWeight("bold").setHorizontalAlignment("center");
-        } else {
-          statusCell.setBackground("#f8d7da").setFontColor("#721c24").setFontWeight("bold").setHorizontalAlignment("center");
-        }
-      }
+    // 區塊一：教師歷次出席矩陣總表
+    const dateCols = data.dates.length > 0 ? data.dates : ["目前狀態"];
+    const matrixHeaders = ["教師姓名", "職務/標籤", "累計出席", "個人出席率"].concat(dateCols);
+    const totalMatrixCols = matrixHeaders.length;
+
+    reportSheet.getRange(5, 1, 1, totalMatrixCols)
+      .setValues([matrixHeaders])
+      .setFontWeight("bold")
+      .setBackground("#1DB446")
+      .setFontColor("#ffffff")
+      .setHorizontalAlignment("center");
+
+    let nextRow = 6;
+    if (data.teacherMatrix.length > 0) {
+      const matrixRows = [];
+      const bgColors = [];
+      const fontColors = [];
+      const fontWeights = [];
+
+      data.teacherMatrix.forEach(t => {
+        const statusCells = data.dates.length > 0 ? t.cells : ["尚無紀錄"];
+        const row = [t.name, t.group, `${t.attendedSessions}/${t.totalSessions}`, t.personalRate].concat(statusCells);
+        matrixRows.push(row);
+
+        const rowBg = ["#ffffff", "#ffffff", "#ffffff", "#ffffff"];
+        const rowFg = ["#202124", "#5f6368", "#202124", "#202124"];
+        const rowFw = ["bold", "normal", "bold", "bold"];
+
+        statusCells.forEach(val => {
+          if (val.startsWith("✅")) {
+            rowBg.push("#d4edda");
+            rowFg.push("#155724");
+            rowFw.push("bold");
+          } else if (val.startsWith("❌")) {
+            rowBg.push("#f8d7da");
+            rowFg.push("#721c24");
+            rowFw.push("bold");
+          } else {
+            rowBg.push("#f8f9fa");
+            rowFg.push("#6c757d");
+            rowFw.push("normal");
+          }
+        });
+        bgColors.push(rowBg);
+        fontColors.push(rowFg);
+        fontWeights.push(rowFw);
+      });
+
+      const matrixRange = reportSheet.getRange(6, 1, matrixRows.length, totalMatrixCols);
+      matrixRange.setValues(matrixRows);
+      matrixRange.setBackgrounds(bgColors);
+      matrixRange.setFontColors(fontColors);
+      matrixRange.setFontWeights(fontWeights);
+      nextRow = 6 + matrixRows.length + 2;
+    } else {
+      nextRow = 8;
     }
 
-    reportSheet.autoResizeColumns(1, 5);
-    ss.setActiveSheet(reportSheet);
+    // 區塊二：所有同會議詳細簽到明細紀錄（依時間由新到舊）
+    reportSheet.getRange(nextRow, 1)
+      .setValue(`📋 所有【${data.meetingName}】歷史簽到明細紀錄 (共 ${data.detailRecords.length} 筆)`)
+      .setFontSize(12)
+      .setFontWeight("bold");
+    nextRow++;
 
-    return { success: true, message: `🎉 已成功產生【${cleanSheetName}】統計頁籤！` };
+    const detailHeaders = ["開會日期", "簽到時間", "教師姓名", "職務/標籤", "簽到狀態", "簽到方式", "誤差距離"];
+    reportSheet.getRange(nextRow, 1, 1, detailHeaders.length)
+      .setValues([detailHeaders])
+      .setFontWeight("bold")
+      .setBackground("#007bff")
+      .setFontColor("#ffffff")
+      .setHorizontalAlignment("center");
+    nextRow++;
+
+    if (data.detailRecords.length > 0) {
+      const detailRows = data.detailRecords.map(r => [
+        r.dateKey, r.fullTime, r.name, r.group, r.status, r.method, r.dist
+      ]);
+      reportSheet.getRange(nextRow, 1, detailRows.length, detailHeaders.length).setValues(detailRows);
+    }
+
+    const maxCols = Math.max(totalMatrixCols, detailHeaders.length);
+    reportSheet.autoResizeColumns(1, maxCols);
+    try {
+      ss.setActiveSheet(reportSheet);
+    } catch (e) {}
+
+    const sheetUrl = `${ss.getUrl()}#gid=${reportSheet.getSheetId()}`;
+    return {
+      success: true,
+      sheetName: cleanSheetName,
+      sheetUrl: sheetUrl,
+      message: `🎉 已成功產生【${cleanSheetName}】歷次統計報表（共 ${data.sessionCount} 場、${data.detailRecords.length} 筆明細）！`
+    };
 
   } catch (e) {
     return { success: false, message: "產生報表失敗：" + e.toString() };
